@@ -16,13 +16,21 @@ function readStaticCodes(): Record<string, Plan> {
   return map;
 }
 
-async function resolvePlan(normalizedCode: string): Promise<Plan | null> {
+async function resolveCode(normalizedCode: string): Promise<{ plan: Plan; paidAt?: number } | null> {
   const staticCodes = readStaticCodes();
-  if (staticCodes[normalizedCode]) return staticCodes[normalizedCode];
+  if (staticCodes[normalizedCode]) return { plan: staticCodes[normalizedCode] };
 
   // Mã do webhook SePay tự phát hành sau khi thanh toán tự động thành công.
-  const issued = await redis.get<{ plan: Plan }>(`issued_code:${normalizedCode}`);
-  return issued?.plan ?? null;
+  return redis.get<{ plan: Plan; paidAt?: number }>(`issued_code:${normalizedCode}`);
+}
+
+// Hạn dùng tính từ ngày mua, không phải ngày nhập mã. Mã không lưu ngày mua
+// (mã cấp tay, mã phát hành trước đây) thì chốt mốc ở lần nhập đầu tiên.
+async function codeStart(normalizedCode: string, paidAt?: number): Promise<number> {
+  if (paidAt) return paidAt;
+  const key = `code_start:${normalizedCode}`;
+  await redis.set(key, Date.now(), { nx: true });
+  return (await redis.get<number>(key))!;
 }
 
 export async function POST(req: NextRequest) {
@@ -32,9 +40,14 @@ export async function POST(req: NextRequest) {
   }
 
   const normalizedCode = code.trim().toUpperCase();
-  const plan = await resolvePlan(normalizedCode);
-  if (!plan) {
+  const found = await resolveCode(normalizedCode);
+  if (!found) {
     return NextResponse.json({ error: "Mã kích hoạt không hợp lệ" }, { status: 403 });
+  }
+
+  const expiresAt = (await codeStart(normalizedCode, found.paidAt)) + PLAN_DAYS[found.plan] * 24 * 60 * 60 * 1000;
+  if (expiresAt <= Date.now()) {
+    return NextResponse.json({ error: "Mã kích hoạt đã hết hạn. Vui lòng mua gói mới." }, { status: 403 });
   }
 
   const jar = await cookies();
@@ -51,7 +64,6 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const expiresAt = Date.now() + PLAN_DAYS[plan] * 24 * 60 * 60 * 1000;
   await activateUid(uid, expiresAt);
 
   return NextResponse.json({ ok: true, expiresAt });

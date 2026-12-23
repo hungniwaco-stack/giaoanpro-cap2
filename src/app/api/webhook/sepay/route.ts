@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  await redis.set(`issued_code:${order.refCode}`, { plan: order.plan });
+  await redis.set(`issued_code:${order.refCode}`, { plan: order.plan, paidAt: Date.now() });
   await tryRedeemCode(order.refCode, order.uid);
   await activateUid(order.uid, Date.now() + PLAN_DAYS[order.plan] * 24 * 60 * 60 * 1000);
   await markOrderPaid(order.refCode);
